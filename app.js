@@ -94,7 +94,9 @@ const CHANGELOG_HISTORY = [
             '【穩定】資料損毀時不再白畫面，自動改用預設值並保留原始資料備份。',
             '【效能】地圖程式改為需要時才載入，網路慢也能先開啟 App；關閉滿版地圖時完全不下載。',
             '【效能】捲動頁面時不再受底部面板觸控監聽影響，捲動更順。',
-            '【收入】本週上線時數即時包含進行中的時段。'
+            '【收入】本週上線時數即時包含進行中的時段。',
+            '【計費】時薪改為「基本薪資 205 × 機車損耗率 1.25」（256.25 元／小時），最低金額 47.01 元，foodpanda 開始時間在 2026/12/28 11:00 之後的訂單適用。',
+            '【計費】Uber Eats 沿用舊公式（時薪 245、最低 45 元）至 2026/12/31，開始時間在 2027/1/1 之後的訂單改用新公式。'
         ]
     },
     {
@@ -1422,11 +1424,18 @@ function getPayMultiplier() {
     return Math.min(MULTIPLIER_MAX, Math.max(MULTIPLIER_MIN, m));
 }
 
-// 依計費分鐘數計算金額：(時薪換算，不足取最低金額) × 倍率
-function calcTimedAmount(billableMins, multiplier = 1) {
-    let base = (billableMins / 60) * RATE_PER_HOUR;
-    if (base < MIN_AMOUNT) base = MIN_AMOUNT;
-    return base * multiplier;
+// 取得已結算訂單的開始時間（結束時間扣掉送餐分鐘數）
+function getRecordStartMs(r) {
+    return r.timestamp - (r.durationMins || 0) * 60000;
+}
+
+// 依計費分鐘數計算金額：計費分鐘 ÷ 60 × 時薪，不足最低金額取最低金額，再乘以倍率
+// 訂單「開始時間」早於新公式生效時間（foodpanda：2026/12/28 11:00；Uber Eats：2027/1/1）者沿用舊公式；atMs 為訂單開始時間
+function calcTimedAmount(billableMins, multiplier = 1, platform = 'foodpanda', atMs = Date.now()) {
+    const start = platform === 'ubereats' ? UBER_NEW_FORMULA_START : FOODPANDA_NEW_FORMULA_START;
+    const rate = atMs < start ? LEGACY_RATE_PER_HOUR : RATE_PER_HOUR;
+    const minAmount = atMs < start ? LEGACY_MIN_AMOUNT : MIN_AMOUNT;
+    return Math.max((billableMins / 60) * rate, minAmount) * multiplier;
 }
 
 // 有套用倍率（≠1.00）的訂單，在金額下方顯示火焰圖示
@@ -1450,7 +1459,7 @@ function syncMultiplierUI(value) {
     const preview = document.getElementById('multiplier-preview');
     if (range) range.value = v;
     if (num && document.activeElement !== num) num.value = v;
-    if (preview) preview.innerText = `最低金額試算：$${MIN_AMOUNT} × ${v} = ${fmtMoney(MIN_AMOUNT * Number(v))}`;
+    if (preview) preview.innerText = `最低金額試算：$${MIN_AMOUNT.toFixed(2)} × ${v} = ${fmtMoney(MIN_AMOUNT * Number(v))}`;
 }
 
 function saveMultiplier(value) {
@@ -1577,7 +1586,7 @@ async function stopTimer(id) {
     } else {
         const billableMins = Math.max(diffMins, timer.estimatedTime || 0);
         multiplier = getPayMultiplier();
-        amount = calcTimedAmount(billableMins, multiplier);
+        amount = calcTimedAmount(billableMins, multiplier, timer.platform, timer.startTime);
     }
 
     const endDateObj = new Date(endTime);
@@ -1623,7 +1632,7 @@ async function settleAndCancelTimer(id) {
     const timer = activeTimers[index], endTime = Date.now(), diffMins = Math.max(1, Math.round((endTime - timer.startTime) / 60000)); 
     let amount = 0, multiplier = 1;
     if (timer.platform === 'ubereats' && timer.estimatedAmount) amount = timer.estimatedAmount;
-    else { const billableMins = Math.max(diffMins, timer.estimatedTime || 0); multiplier = getPayMultiplier(); amount = calcTimedAmount(billableMins, multiplier); }
+    else { const billableMins = Math.max(diffMins, timer.estimatedTime || 0); multiplier = getPayMultiplier(); amount = calcTimedAmount(billableMins, multiplier, timer.platform, timer.startTime); }
 
     const endDateObj = new Date(endTime);
     historyRecords.push({
@@ -1694,7 +1703,7 @@ async function editHistoryEstimatedTime(id) {
             const num = parseInt(val, 10); 
             if (!isNaN(num) && num >= 0) { 
                 record.estimatedTime = num; const billableMins = Math.max(record.durationMins, num); 
-                const amount = calcTimedAmount(billableMins, record.multiplier || 1); record.amount = Number(amount.toFixed(2));
+                const amount = calcTimedAmount(billableMins, record.multiplier || 1, record.platform, getRecordStartMs(record)); record.amount = Number(amount.toFixed(2));
                 localStorage.setItem(getStoreKey('order_history_records'), JSON.stringify(historyRecords)); 
                 renderWeeklyData(); if(document.getElementById('view-daily-detail').classList.contains('active')) renderDailyDetail(); 
                 if (currentViewIndex === 4) calculatePunctuality(); 
